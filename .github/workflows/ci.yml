@@ -48,6 +48,9 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Download Electron binary (pre-download, no postinstall since Electron 42)
+        run: npx --no-install install-electron
+
       - name: Fix Chromium SUID sandbox (Linux)
         if: runner.os == 'Linux'
         run: |

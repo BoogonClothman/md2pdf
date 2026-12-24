@@ -14,9 +14,9 @@ import { themeById } from '../shared/themes';
 import type { ExportRequest, ExportResult } from '../shared/types';
 
 const MM_TO_INCH = 1 / 25.4;
-// NOTE: Electron's printToPDF `margins` option is documented as "pixels" but
-// is actually interpreted in INCHES (validated against pageSize, e.g. A4 =
-// 8.27 x 11.69). Verified empirically — see verify-md2pdf/margin-*.pdf.
+// NOTE: printToPDF `margins` numbers are INCHES. Electron 45's PrintToPDFMargins
+// takes only top/bottom/left/right numbers (no marginType). Verified empirically
+// on Electron 45.8.2: 0.5in puts the text edge at 36.0pt on A4.
 
 const PAGE_SIZES = {
   A4: { width: 794, height: 1123 },
@@ -117,7 +117,6 @@ export async function exportToPdf(
       pageSize: req.options.pageSize,
       landscape,
       margins: {
-        marginType: 'custom',
         top: marginIn,
         bottom: marginIn,
         left: marginIn,
