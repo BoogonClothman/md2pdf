@@ -5,6 +5,15 @@ import './doc.css';
 import { renderInto, setMermaidTheme } from './render';
 import { highlightMarkdown } from './highlight-markdown';
 import { DEFAULT_THEME, THEMES, isThemeId } from '../shared/themes';
+import {
+  DocumentSessionModel,
+  fileCandidate,
+  isWithinSessionBudget,
+  parseStoredSession,
+  replaceDocumentGuarded,
+  sampleCandidate,
+  type DocumentCandidate,
+} from '../shared/document-session';
 import type { PdfOptions } from '../shared/types';
 
 const $ = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
@@ -54,21 +63,13 @@ flowchart LR
 `;
 
 // ---- session memory (localStorage) -----------------------------------------
-// Persists draft + last file + export settings across launches. First run
-// (no stored session) falls back to DEFAULT_DOC as an onboarding sample.
-// Restored sessions are treated as clean (savedContent = content): even if
-// the user closes without saving to disk, the draft itself is not lost -
-// it comes back on next launch.
+// Persists the recovery draft plus the saved baseline across launches. A clean
+// Discard purges abandoned edits; abnormal/unprompted termination keeps the
+// last persisted dirty draft and restores it with dirty=true.
 
 const STORAGE_SESSION = 'md2pdf.session';
 const STORAGE_SETTINGS = 'md2pdf.settings';
-const MAX_PERSIST_CHARS = 4 * 1024 * 1024; // stay well under the ~5MB quota
 
-interface StoredSession {
-  content: string;
-  saved: string;
-  path: string | null;
-}
 interface StoredSettings {
   pageSize?: string;
   orientation?: string;
@@ -88,23 +89,54 @@ function readJson<T>(key: string): T | null {
 }
 
 let persistTimer: ReturnType<typeof setTimeout> | null = null;
-function flushSession(): void {
-  if (editor.value.length > MAX_PERSIST_CHARS) {
+let suppressSessionFlushOnUnload = false;
+
+function flushSession(): boolean {
+  if (suppressSessionFlushOnUnload) return true;
+  if (persistTimer) {
+    clearTimeout(persistTimer);
+    persistTimer = null;
+  }
+  const serialized = JSON.stringify(session.sessionRecord(editor.value));
+  if (!isWithinSessionBudget(serialized)) {
     console.warn('session too large for localStorage; not persisted');
-    return;
+    status('Draft recovery unavailable: session is too large to store', true);
+    return false;
   }
   try {
-    localStorage.setItem(
-      STORAGE_SESSION,
-      JSON.stringify({ content: editor.value, saved: savedContent, path: currentPath }),
-    );
+    localStorage.setItem(STORAGE_SESSION, serialized);
+    return true;
   } catch (err) {
     console.warn('session persist failed:', err);
+    status('Draft recovery unavailable: could not store session locally', true);
+    return false;
   }
 }
+
+function discardSession(): void {
+  suppressSessionFlushOnUnload = true;
+  if (persistTimer) {
+    clearTimeout(persistTimer);
+    persistTimer = null;
+  }
+  try {
+    localStorage.removeItem(STORAGE_SESSION);
+  } catch (err) {
+    console.warn('discarded session cleanup failed:', err);
+  }
+  try {
+    localStorage.setItem(STORAGE_SESSION, JSON.stringify(session.discardedSessionRecord()));
+  } catch (err) {
+    console.warn('clean session write after discard failed:', err);
+  }
+}
+
 function persistSession(): void {
   if (persistTimer) clearTimeout(persistTimer);
-  persistTimer = setTimeout(flushSession, 300);
+  persistTimer = setTimeout(() => {
+    persistTimer = null;
+    flushSession();
+  }, 300);
 }
 
 function persistSettings(): void {
@@ -149,20 +181,26 @@ function applyTheme(id: string): void {
 }
 
 // ---- state ----------------------------------------------------------------
-let currentPath: string | null = null;
-let savedContent = DEFAULT_DOC;
-let dirty = false;
+const storedSession = parseStoredSession(readJson<unknown>(STORAGE_SESSION));
+const isFirstRun = storedSession === null;
+const session = new DocumentSessionModel(
+  storedSession ?? { content: DEFAULT_DOC, saved: DEFAULT_DOC, path: null, eol: '\n' },
+);
+let reportedDirtySignature = '';
 
 function fileName(): string {
-  if (!currentPath) return '';
-  const i = Math.max(currentPath.lastIndexOf('/'), currentPath.lastIndexOf('\\'));
-  return i >= 0 ? currentPath.slice(i + 1) : currentPath;
+  const p = session.path;
+  if (!p) return '';
+  const i = Math.max(p.lastIndexOf('/'), p.lastIndexOf('\\'));
+  return i >= 0 ? p.slice(i + 1) : p;
 }
 
-function setDirty(d: boolean): void {
-  if (d === dirty) return;
-  dirty = d;
-  api.setDirty(dirty, fileName());
+function syncDirty(): void {
+  const isDirtyNow = session.isDirty(editor.value);
+  const signature = `${isDirtyNow}|${fileName()}`;
+  if (signature === reportedDirtySignature) return;
+  reportedDirtySignature = signature;
+  api.setDirty(isDirtyNow, fileName());
 }
 
 function status(msg: string, isError = false): void {
@@ -175,7 +213,7 @@ function updateStats(): void {
   const chars = text.length;
   const words = text.split(/\s+/).filter(Boolean).length;
   statusStats.textContent = `${words} words · ${chars} chars`;
-  statusFile.textContent = currentPath || 'untitled';
+  statusFile.textContent = session.path || 'untitled';
 }
 
 // ---- live preview (debounced + serialized) --------------------------------
@@ -190,7 +228,7 @@ async function doRender(): Promise<void> {
   }
   rendering = true;
   try {
-    await renderInto(preview, editor.value, currentPath ?? undefined);
+    await renderInto(preview, editor.value, session.path ?? undefined);
   } catch (err) {
     console.error(err);
   } finally {
@@ -208,41 +246,63 @@ function scheduleRender(): void {
 }
 
 // ---- file ops --------------------------------------------------------------
-async function openFile(path?: string): Promise<void> {
-  try {
+function commitCandidate(candidate: DocumentCandidate): void {
+  session.commitCandidate(candidate);
+  editor.value = candidate.content;
+  updateStats();
+  refreshHighlight();
+  scheduleRender();
+  flushSession();
+  syncDirty();
+  status(candidate.path ? `Opened ${candidate.label}` : 'Sample document loaded');
+}
+
+function runReplacement(prepare: () => Promise<DocumentCandidate | null>): Promise<void> {
+  const token = session.beginOperation();
+  return replaceDocumentGuarded<DocumentCandidate>({
+    prepare,
+    isDirty: () => session.isDirty(editor.value),
+    confirmUnsaved: (candidate) =>
+      api.confirmUnsaved(
+        candidate.path ? `opening "${candidate.label}"` : 'loading the sample document',
+      ),
+    saveCurrent: () => saveFile(false),
+    isCurrent: () => session.isCurrent(token),
+    apply: commitCandidate,
+    onError: (err) => status(`Open failed: ${String(err)}`, true),
+  }).then(() => undefined);
+}
+
+function openFile(path?: string): Promise<void> {
+  return runReplacement(async () => {
     const res = path ? await api.fileOpenPath(path) : await api.fileOpen();
-    if (!res) return;
-    currentPath = res.path;
-    editor.value = res.content;
-    savedContent = res.content;
-    setDirty(false);
-    api.setDirty(false, fileName());
-    updateStats();
-    flushSession();
-    scheduleRender();
-    scheduleHighlight();
-    status(`Opened ${fileName()}`);
-  } catch (err) {
-    status(`Open failed: ${String(err)}`, true);
-  }
+    return res ? fileCandidate(res.path, res.content) : null;
+  });
+}
+
+function loadSampleDocument(): Promise<void> {
+  return runReplacement(async () => sampleCandidate(DEFAULT_DOC));
 }
 
 async function saveFile(forceDialog = false): Promise<boolean> {
-  const target = forceDialog ? null : currentPath;
-  const res = await api.fileSave(target, editor.value, currentPath || 'untitled.md');
-  if (res.canceled) return false;
-  if (res.error) {
-    status(`Save failed: ${res.error}`, true);
+  const outcome = await session.enqueueSave({
+    content: editor.value,
+    targetPath: forceDialog ? null : session.path,
+    suggestedName: session.path || 'untitled.md',
+    write: (target, content, suggestedName) => api.fileSave(target, content, suggestedName),
+  });
+  if (outcome.canceled) return false;
+  if (!outcome.ok) {
+    status(`Save failed: ${outcome.error ?? 'unknown error'}`, true);
     return false;
   }
-  currentPath = res.path ?? currentPath;
-  savedContent = editor.value;
-  setDirty(false);
-  api.setDirty(false, fileName());
+  if (!outcome.applied) return false;
   updateStats();
   flushSession();
-  status(`Saved ${fileName()}`);
-  return true;
+  syncDirty();
+  const cleanNow = !session.isDirty(editor.value);
+  status(cleanNow ? `Saved ${fileName()}` : 'Saved snapshot; newer edits remain unsaved');
+  return cleanNow;
 }
 
 function readPdfOptions(): PdfOptions {
@@ -265,7 +325,7 @@ async function exportPdf(): Promise<void> {
       markdown: editor.value,
       options: readPdfOptions(),
       suggestedName: `${base}.pdf`,
-      baseDir: currentPath ?? undefined,
+      baseDir: session.path ?? undefined,
     });
     if (res.canceled) {
       status('Export canceled');
@@ -300,13 +360,15 @@ api.onMenu((action) => {
         if (ok) api.forceClose();
       });
       break;
+    case 'discard-and-close':
+      discardSession();
+      api.forceClose();
+      break;
     case 'export':
       void exportPdf();
       break;
     case 'load-sample':
-      editor.value = DEFAULT_DOC;
-      editor.dispatchEvent(new Event('input'));
-      status('Sample document loaded (Help menu)');
+      void loadSampleDocument();
       break;
   }
 });
@@ -363,7 +425,7 @@ editor.addEventListener('scroll', () => {
 });
 
 editor.addEventListener('input', () => {
-  setDirty(editor.value !== savedContent);
+  syncDirty();
   updateStats();
   scheduleRender();
   scheduleHighlight();
@@ -443,28 +505,22 @@ window.addEventListener('drop', (e) => {
 // never closes, app.quit() hangs, `npm run dev` never returns.
 
 // ---- init ------------------------------------------------------------------
-const storedSession = readJson<StoredSession>(STORAGE_SESSION);
-const isFirstRun = !storedSession || typeof storedSession.content !== 'string';
-if (isFirstRun) {
-  editor.value = DEFAULT_DOC;
-  savedContent = DEFAULT_DOC;
-} else {
-  editor.value = storedSession.content;
-  savedContent = typeof storedSession.saved === 'string' ? storedSession.saved : storedSession.content;
-  currentPath = typeof storedSession.path === 'string' ? storedSession.path : null;
-}
+editor.value = storedSession ? storedSession.content : DEFAULT_DOC;
 restoreSettings();
 // Apply the selected theme (select defaults to DEFAULT_THEME when nothing
 // was stored) before the first render.
 applyTheme(themeSelect.value);
 updateStats();
 refreshHighlight(); // paint tokens before the first preview render
-// Sync main-process dirty flag + window title (setDirty no-ops when false).
-api.setDirty(editor.value !== savedContent, fileName());
+syncDirty();
 void doRender();
-window.addEventListener('unload', flushSession); // last-chance flush
+window.addEventListener('unload', () => {
+  if (!suppressSessionFlushOnUnload) flushSession(); // last-chance flush
+});
 status(
   isFirstRun
     ? 'Ready — Ctrl+O open · Ctrl+S save · Ctrl+E export PDF'
-    : `Session restored${currentPath ? ` (${fileName()})` : ''}`,
+    : session.isDirty(editor.value)
+      ? 'Unsaved draft recovered from last session (not yet saved to disk)'
+      : `Session restored${session.path ? ` (${fileName()})` : ''}`,
 );

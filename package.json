@@ -12,6 +12,7 @@
     "verify:notes": "node scripts/verify-agent-notes.mjs",
     "note": "node scripts/note.mjs",
     "typecheck": "tsc --noEmit",
+    "test": "node scripts/run-unit-tests.mjs",
     "dist": "npm run build && electron-builder --publish never",
     "dist:linux": "npm run build && electron-builder --linux --publish never",
     "dist:win": "npm run build && electron-builder --win --publish never",

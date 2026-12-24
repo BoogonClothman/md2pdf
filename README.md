@@ -6,9 +6,10 @@ Markdown → PDF 桌面应用（Windows / macOS / Linux）。
 
 Electron 桌面 GUI：分栏编辑器 + 实时预览，PDF 导出走 Chromium
 `printToPDF()` 所见即所得渲染（KaTeX 公式、Mermaid 图表、代码高亮、表格、
-页码、书签大纲）。浅色 UI；会话记忆——草稿、上次打开的文件与导出设置
-自动存入 localStorage，下次启动恢复（首次启动显示内置示例，可在
-Help → Load Sample Document 重新加载）。
+页码、书签大纲）。浅色 UI；会话记忆——草稿与已保存基准、当前文件路径与导出设置
+自动存入 localStorage：正常关窗选 Discard 会丢弃未保存改动；异常退出或未确认关闭后
+重启会恢复未保存草稿并标记为未保存（首次启动显示内置示例，可在 Help → Load Sample
+Document 重新加载，示例作为未命名新文档、不会覆盖当前文件）。
 
 ![screenshot](docs/screenshot.png)
 
@@ -18,8 +19,9 @@ Help → Load Sample Document 重新加载）。
 npm install
 npm run dev        # 构建并在桌面启动（WSLg 下窗口直接出现在 Windows 桌面）
 npm run typecheck  # tsc --noEmit
+npm test           # 单元测试（node:test + esbuild，无需 Electron）
 npm run verify:notes  # Agent Notes 机制门禁（结构/格式/链接）
-npm run verify     # 11 项自动化验证（PDF/截图/几何断言/退出路径/安全守卫）
+npm run verify     # 运行时验证（PDF/截图/几何断言/退出路径/会话与替换守卫/安全守卫）
 npm run note -- <class> <slug>  # 新建符合门禁骨架的 Agent Note
 ```
 
@@ -93,14 +95,14 @@ git tag v0.2.0 && git push origin main v0.2.0  # 4. 打 tag 并推送
 ```
 src/
 ├── main/          Electron 主进程
-│   ├── main.ts       窗口/菜单/文件对话框/IPC
+│   ├── main.ts       窗口/菜单/文件对话框/未保存确认对话框与 IPC
 │   ├── export.ts     隐藏窗口 + printToPDF 导出管线
 │   ├── security.ts   导航/弹窗守卫（防不可信 markdown 逃逸到远程源）
 │   ├── switches.ts   平台相关 Chromium 开关（WSL 检测等）
 │   └── verify.ts     自动化验证入口
 ├── preload/       contextBridge 白名单 API
 ├── renderer/      编辑器 + 实时预览 + 导出页
-└── shared/        markdown 管线（Node/浏览器双端可用）
+└── shared/        markdown 管线、文档会话模型、主题与类型（Node/浏览器双端可用）
 ```
 
 ### 安全模型

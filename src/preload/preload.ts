@@ -1,7 +1,15 @@
 // Preload bridge: the only API surface exposed to renderer pages.
 
 import { contextBridge, ipcRenderer, webUtils } from 'electron';
-import type { ExportPayload, ExportRequest, Md2PdfApi, OpenFileResult, SaveResult, ExportResult } from '../shared/types';
+import type {
+  ExportPayload,
+  ExportRequest,
+  Md2PdfApi,
+  OpenFileResult,
+  SaveResult,
+  ExportResult,
+  UnsavedChoice,
+} from '../shared/types';
 
 const api: Md2PdfApi = {
   platform: process.platform,
@@ -10,6 +18,8 @@ const api: Md2PdfApi = {
   fileOpenPath: (p: string): Promise<OpenFileResult> => ipcRenderer.invoke('file:open-path', p),
   fileSave: (path: string | null, content: string, suggestedName?: string): Promise<SaveResult> =>
     ipcRenderer.invoke('file:save', path, content, suggestedName),
+  confirmUnsaved: (targetDescription?: string): Promise<UnsavedChoice> =>
+    ipcRenderer.invoke('dialog:confirm-unsaved', targetDescription),
   pdfExport: (req: ExportRequest): Promise<ExportResult> => ipcRenderer.invoke('pdf:export', req),
 
   setDirty: (dirty: boolean, fileName?: string): void => {

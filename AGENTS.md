@@ -11,8 +11,9 @@ npm 管理依赖）。用户文档在 `README.md`（打包 / 架构 / 安全模�
 ```bash
 npm run dev             # 构建并启动应用
 npm run typecheck       # tsc --noEmit
+npm test                # 单元测试（Node node:test + esbuild，无需 Electron）
 npm run verify:notes    # Agent Notes 门禁（结构 / 格式 / 链接）
-npm run verify          # 11 项运行时验证（PDF / 截图 / 退出路径 / 安全守卫）
+npm run verify          # 运行时验证（PDF / 截图 / 退出路径 / 会话与替换守卫 / 安全守卫）
 npm run note -- <class> <slug>   # 新建符合门禁骨架的 Agent Note
 ```
 

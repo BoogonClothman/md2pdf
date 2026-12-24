@@ -59,7 +59,7 @@ CSP、导航白名单与外链 IPC 白名单的绕过手法不适合公开披露
 - 非平凡变更在同一 PR 内留痕：新建用 `npm run note -- <class> <slug>`，
   更新已有 Note 亦可满足；纯机械或局部改动豁免；
 - PR 正文按 [.github/PULL_REQUEST_TEMPLATE.md](.github/PULL_REQUEST_TEMPLATE.md) 填写；
-- CI 三平台（Linux / Windows / macOS）执行 `verify:notes`、`typecheck`、`verify`
-  与打包，这些无需在 PR 里复述，只需写清 CI 之外的验证与**未验证范围**；
+- CI 三平台（Linux / Windows / macOS）执行 `verify:notes`、`typecheck`、`npm test`、
+  `verify` 与打包，这些无需在 PR 里复述，只需写清 CI 之外的验证与**未验证范围**；
 - 本决策自身有回退条件：出现持续高质量的外部贡献者或决定引入 i18n /
   第二位维护者时，按 [Agent Note](.agents/notes/implemented/process/2026-10-04-pr-template-and-contribution-policy.md) 记录的条件重新评估。
