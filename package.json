@@ -30,6 +30,7 @@
     "katex": "^0.16.22",
     "markdown-it": "^14.4.0",
     "mermaid": "^11.6.0",
+    "pdfjs-dist": "^6.5.438",
     "typescript": "^5.8.0"
   },
   "allowScripts": {

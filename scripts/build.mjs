@@ -33,14 +33,14 @@ const targets = [
     external: ['electron'],
   },
   {
-    // Verification harness (run with `electron dist/verify.js`)
+    // Verification harness (run with `electron dist/verify.js`; pdfjs-dist stays external ESM)
     ...common,
     entryPoints: ['src/main/verify.ts'],
     outdir: `${outdir}/main`,
     platform: 'node',
     format: 'cjs',
     target: 'node20',
-    external: ['electron'],
+    external: ['electron', 'pdfjs-dist/*'],
   },
   {
     // Main window UI (browser environment)

@@ -32,8 +32,9 @@ hljs 十几个 token 色、表格斑马纹、mermaid `theme: 'default'`、
   → export payload → 导出页设 `documentElement.dataset.theme` → `printToPDF`；
 - `render.ts` 的 mermaid 初始化从模块级写死改为 `setMermaidTheme()` 入口
   （mermaid 11.17 的 `initialize` 可重复调用）；
-- `export.ts` 的页码 footer 颜色改查注册表
-  （footer 是独立 HTML 上下文，吃不到页面 CSS 变量，必须在主进程拼）；
+- `export.ts` 的页码 footer 颜色查注册表 `footerColor`（当前由主进程把该色值写进动态注入的
+  `@page` margin box CSS 规则；早期版本拼在独立 HTML `footerTemplate` 中，机制替换见
+  [PDF 打印分页基线](../bug-fix/2026-12-24-pdf-print-pagination-baseline.md)）；
 - 等价性证明：verify 11 项原样通过，**窗口截图与重构前 md5 全等，
   PDF 仅 `/CreationDate`/`/ModDate` 共 10 字节差异**。
 
@@ -88,8 +89,8 @@ pageSize/margin 同存 `md2pdf.settings`）；frontmatter 需要额外定义
 承诺——用户在预览里看到深色却导出浅色是可感知的欺骗。深色 PDF 费墨、
 部分打印机不吃深底，是有意接受的代价（用户明确要求打印效果=预览效果）。
 
-**主题走 CSS 文件而非注册表（否决）。** mermaid theme 与 footer 颜色无法用
-CSS 变量表达（前者是 JS API，后者在主进程拼 HTML），必须有 TS 侧数据；
+**主题走 CSS 文件而非注册表（否决）。** mermaid theme 是 JS API 配置，页脚色值当前也由主进程
+作为参数拼进注入的 `@page` CSS 规则文本，两者都由 TS 侧单一数据源驱动更一致；
 拆成"CSS 文件 + TS 映射"两处会让每个主题的定义散在两个文件里，
 注册表方案让一个主题=一个对象+一个 CSS 覆盖块。
 
@@ -107,7 +108,7 @@ CSS 变量表达（前者是 JS API，后者在主进程拼 HTML），必须有 
 
 **WYSIWYG 的边界（写给用户，也写给未来的发行文档）**：颜色/字体/风格
 预览=PDF；页码 footer、页边距、分页位置预览不可见——这是现状固有行为，
-非本变更引入，主题上线后用户可能误以为"预览坏了"，发行文档需说明。
+非本变更引入；README 开头已写明该边界（精确分页以导出的 PDF 为准）。
 
 **已知风险。** serif 主题跨平台字形差异（系统字体栈，不捆绑字体文件）——
 有意接受；旧版本升级时 `StoredSettings` 无 `theme` 或含未知 id 由
@@ -119,4 +120,6 @@ CSS 变量表达（前者是 JS API，后者在主进程拼 HTML），必须有 
 
 - 主题注册表：`src/shared/themes.ts`
 - CSS 作用域规则注释：`src/renderer/doc.css` 头部
-- 四主题截图与 PDF 实证：`verify-md2pdf/themes/`（工作区 verify 输出目录）
+- PDF 页脚 margin box 机制替换：[PDF 打印分页基线](../bug-fix/2026-12-24-pdf-print-pagination-baseline.md)
+- 当前 `npm run verify` 输出在 `verify-md2pdf/`（`verify-output.pdf`、`verify-output-dark.pdf` 等）；
+  本 Note 提到的四主题截图目录 `verify-md2pdf/themes/` 是当时一次性人工目检留档，现行脚本不复现该目录。

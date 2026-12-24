@@ -5,8 +5,9 @@
 Markdown → PDF 桌面应用（Windows / macOS / Linux）。
 
 Electron 桌面 GUI：分栏编辑器 + 实时预览，PDF 导出走 Chromium
-`printToPDF()` 所见即所得渲染（KaTeX 公式、Mermaid 图表、代码高亮、表格、
-页码、书签大纲）。浅色 UI；会话记忆——草稿与已保存基准、当前文件路径与导出设置
+`printToPDF()` 渲染（KaTeX 公式、Mermaid 图表、代码高亮、表格、页码、书签大纲）。
+颜色、字体与整体风格预览和 PDF 一致；当前连续流式预览不显示精确分页位置、页边距与页脚
+（精确分页以导出的 PDF 为准）。浅色 UI；会话记忆——草稿与已保存基准、当前文件路径与导出设置
 自动存入 localStorage：正常关窗选 Discard 会丢弃未保存改动；异常退出或未确认关闭后
 重启会恢复未保存草稿并标记为未保存（首次启动显示内置示例，可在 Help → Load Sample
 Document 重新加载，示例作为未命名新文档、不会覆盖当前文件）。
@@ -24,7 +25,7 @@ npm run dev        # 构建并在桌面启动（WSLg 下窗口直接出现在 Wi
 npm run typecheck  # tsc --noEmit
 npm test           # 单元测试（node:test + esbuild，无需 Electron）
 npm run verify:notes  # Agent Notes 机制门禁（结构/格式/链接）
-npm run verify     # 运行时验证（PDF/截图/几何断言/退出路径/会话与替换守卫/安全守卫）
+npm run verify     # 运行时验证（PDF 几何/页码/书签/分页断言 + 截图/退出/会话守卫/安全守卫）
 npm run note -- <class> <slug>  # 新建符合门禁骨架的 Agent Note
 ```
 
@@ -110,8 +111,21 @@ src/
 │   └── verify.ts     自动化验证入口
 ├── preload/       contextBridge 白名单 API
 ├── renderer/      编辑器 + 实时预览 + 导出页
-└── shared/        markdown 管线、文档会话模型、主题与类型（Node/浏览器双端可用）
+└── shared/        markdown 管线、文档会话模型、打印页几何规则、主题与类型（Node/浏览器双端可用）
 ```
+
+### PDF 分页与页码约定
+
+- **纸张与方向**：A4 / Letter / Legal 与横向、纵向由导出 `printToPDF` 的 `pageSize` 决定，
+  注入的 `@page` 只写方向关键字（`size: portrait | landscape`），避免静态纸名把横向覆盖成纵向。
+- **页边距与页码**：页边距按 mm 写入注入的 `@page`；勾选 `#s`（页码）时边距最小为 **10mm**
+  （勾选时工具栏会同步调整输入框数值与 `min`，导出层同样兜底），不勾选页码时支持 `0–50mm`。
+  页码文本（`当前页 / 总页数`）由 CSS `@page` 的 `@bottom-center` margin box 输出，颜色取主题注册表。
+- **书签大纲**：勾选 `Bookmarks` 时同时开启 `generateDocumentOutline` 与 `generateTaggedPDF`
+  （Chromium 156 的大纲生成依赖 PDF 标签结构树，单独传 `generateDocumentOutline` 不会产生书签）。
+- **打印折行与断页**：打印时超长代码行自动折行、表格列宽自适应（字号 10pt）并允许跨页断行、
+  每页重复表头；默认不在链接后追加原始 URL（PDF 保留可点击链接）。极宽公式或超高图表的自动缩放
+  目前未做，极端宽表建议配合横向纸张导出。
 
 ### 安全模型
 
@@ -126,5 +140,6 @@ src/
   导致 HTML/CSS 版本错配 → 上标错位；已换用微软维护的
   `@vscode/markdown-it-katex`。自研渲染器保留在 commit `2f6081b`。
 - Electron `printToPDF` 的 `margins` 单位是 **inches**（早期版本文档曾误写 pixels；
-  Electron 45 类型已明确为英寸，且 `PrintToPDFMargins` 只收四个数值字段、不再带
-  `marginType`，见 `src/main/export.ts`）。
+  Electron 45 的 `PrintToPDFMargins` 只收四个数值字段）。当前导出把 `printToPDF` 的
+  `margins` 置为 0，实际页边距统一由主进程注入的 `@page` mm 规则承担，避免双份叠加
+  （见 `src/main/export.ts`）。
