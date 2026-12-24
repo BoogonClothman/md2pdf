@@ -56,6 +56,9 @@ CSP、导航白名单与外链 IPC 白名单的绕过手法不适合公开披露
 以下约定只对维护者（即唯一有合入权的人）生效，外部贡献者无需遵守。
 
 - 开发命令与 Agent Notes 常设要求见 [AGENTS.md](AGENTS.md)；
+- 分支与合入：所有维护者变更从最新 `main` 切短分支（如 `feat/...`、`fix/...`、`docs/...`、`ci/...`），
+  向 `main` 提 PR，必需检查全绿后合入，合并后 GitHub 自动删除源分支；不再使用长期 `next` 分支，
+  `main` 分支保护对管理员同样生效（禁止直推、强推与绕过检查）；
 - 非平凡变更在同一 PR 内留痕：新建用 `npm run note -- <class> <slug>`，
   更新已有 Note 亦可满足；纯机械或局部改动豁免；
 - PR 正文按 [.github/PULL_REQUEST_TEMPLATE.md](.github/PULL_REQUEST_TEMPLATE.md) 填写；

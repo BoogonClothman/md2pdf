@@ -82,6 +82,7 @@ Issue 模板强制"最小复现 `.md`"，把最常见的信息缺失挡在入口
 
 ## 相关
 
+- `main` 分支合入与保护规则：[PR-only 主分支工作流](2026-12-24-pr-only-main-workflow.md)
 - 模板：`.github/PULL_REQUEST_TEMPLATE.md`
 - 姿态与替代路径：`.github/CONTRIBUTING.md`
 - 安全问题私密报告：`.github/SECURITY.md`

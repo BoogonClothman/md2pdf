@@ -44,6 +44,10 @@ Electron 三平台的验证也无法由单个外部贡献者完成。该决策�
 
 ## PR 约定
 
+- 所有变更（含维护者与编码 agent）一律走短生命周期分支 → 面向 `main` 的 PR → 必需检查通过后合入；
+  不使用长期 `next` 集成分支，也不直推 `main`。`main` 已开启服务器分支保护（管理员同样受约束）：
+  必须经 PR、三平台检查 `ubuntu-latest` / `windows-latest` / `macos-latest` 通过且分支基于最新 `main`
+  （`strict`），禁止强推与删分支；PR 合并后由 GitHub 自动删除源分支。
 - 正文按 [.github/PULL_REQUEST_TEMPLATE.md](.github/PULL_REQUEST_TEMPLATE.md) 填写，
   只写 CI 之外的自测证据——CI 三平台做了什么无需复述，
   「未验证范围」必须写清（这是 review 的第一入口）。
