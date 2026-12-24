@@ -3,7 +3,7 @@
 export interface PdfOptions {
   pageSize: 'A4' | 'Letter' | 'Legal';
   orientation: 'portrait' | 'landscape';
-  /** Margin in millimeters (0 - 50). */
+  /** Margin in millimeters (0 - 50; minimum 10 when pageNumbers is true). */
   marginMm: number;
   /** Show page numbers in footer. */
   pageNumbers: boolean;

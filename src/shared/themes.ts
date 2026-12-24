@@ -4,9 +4,8 @@
 //   - renderer: toolbar dropdown (label), data-theme attribute (id);
 //   - render.ts: mermaid diagram theme (mermaidTheme) - mermaid config is JS,
 //     CSS variables cannot reach it;
-//   - main/export.ts: PDF page-number footer color (footerColor) - the
-//     footerTemplate is a separate HTML context that cannot read page CSS
-//     variables, so the color must be baked into the template HTML.
+//   - main/export.ts: PDF page-number footer color (footerColor) - main injects
+//     an @page bottom-center CSS rule for printToPDF and bakes in this color.
 //
 // The CSS side lives in doc.css as `html[data-theme='...']` override blocks;
 // keep ids in sync with those blocks. Deliberately NO mermaid/electron imports
@@ -21,14 +20,14 @@ export interface ThemeDef {
   /** Toolbar dropdown label. */
   label: string;
   mermaidTheme: MermaidThemeName;
-  /** Color of the page-number footer text (printToPDF footerTemplate). */
+  /** Color of the page-number footer text (injected @page bottom-center rule). */
   footerColor: string;
 }
 
 /** Whitelist of shipped themes. First entry is the default.
  *  Ids must match the `html[data-theme='...']` blocks in renderer/doc.css;
- *  mermaidTheme/footerColor exist because mermaid config and the PDF footer
- *  template are JS-side state that CSS variables cannot reach. */
+ *  mermaidTheme/footerColor are JS-side values: Mermaid takes a JS theme config
+ *  and the footer @page rule is assembled as CSS text by main. */
 export const THEMES: readonly ThemeDef[] = [
   { id: 'github-light', label: 'GitHub Light', mermaidTheme: 'default', footerColor: '#666' },
   { id: 'github-dark', label: 'GitHub Dark', mermaidTheme: 'dark', footerColor: '#8b949e' },

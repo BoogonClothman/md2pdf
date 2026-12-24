@@ -1,6 +1,9 @@
 // Automated verification (run via `npm run verify`):
-//   1. Exports light and dark sample PDFs (size/magic checks).
-//   2. Boots the main window UI, checks themes, KaTeX geometry and security guards.
+//   1. Exports PDFs and checks magic/size PLUS pdfjs geometry: A4/Letter-landscape
+//      page boxes, @page page-number footers, non-overlap under clamped margins,
+//      bookmark outlines (generateTaggedPDF path), wide code/table text retention,
+//      header repetition and absence of print URL suffixes; DOM print overflow.
+//   2. Main window UI checks: themes, KaTeX geometry, security guards, screenshot.
 //   3. Spawns the REAL app with isolated temporary userData directories to verify
 //      clean/discard close, session memory, abnormal-exit draft recovery, and real
 //      close Save / Discard / Cancel plus replacement guard semantics.
@@ -16,6 +19,7 @@ import { applyPlatformSwitches } from './switches';
 import { applySecurityPolicy } from './security';
 import type { PdfOptions } from '../shared/types';
 import { DEFAULT_THEME } from '../shared/themes';
+import { MIN_PAGE_MARGIN_WITH_NUMBERS_MM } from '../shared/pdf-print';
 
 applyPlatformSwitches(); // must run before app.whenReady()
 applySecurityPolicy(path.join(__dirname, '../renderer'));
@@ -83,6 +87,105 @@ async function check(cond: boolean, label: string): Promise<boolean> {
   return cond;
 }
 
+interface PdfTextItem {
+  str: string;
+  x: number;
+  y: number;
+  h: number;
+}
+
+interface PdfInspection {
+  numPages: number;
+  pageSizes: { w: number; h: number }[];
+  pageItems: PdfTextItem[][];
+  outlineTitles: string[];
+}
+
+interface OutlineNodeLike {
+  title: string;
+  items?: OutlineNodeLike[];
+}
+
+function flattenOutlineTitles(nodes: OutlineNodeLike[] | null | undefined): string[] {
+  if (!nodes) return [];
+  return nodes.flatMap((n) => [n.title, ...flattenOutlineTitles(n.items)]);
+}
+
+async function inspectPdf(pdfPath: string): Promise<PdfInspection> {
+  const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
+  const task = pdfjs.getDocument({
+    data: Uint8Array.from(await readFile(pdfPath)),
+    verbosity: 0,
+  });
+  try {
+    const doc = await task.promise;
+    const pageSizes: { w: number; h: number }[] = [];
+    const pageItems: PdfTextItem[][] = [];
+    for (let p = 1; p <= doc.numPages; p++) {
+      const page = await doc.getPage(p);
+      const vp = page.getViewport({ scale: 1 });
+      pageSizes.push({ w: vp.width, h: vp.height });
+      const tc = await page.getTextContent();
+      pageItems.push(
+        tc.items
+          .filter((item) => 'str' in item && item.str.trim().length > 0)
+          .map((item) => ({
+            str: (item as { str: string }).str,
+            x: (item as unknown as { transform: number[] }).transform[4],
+            y: (item as unknown as { transform: number[] }).transform[5],
+            h: (item as unknown as { height: number }).height,
+          })),
+      );
+    }
+    const outline = (await doc.getOutline()) as unknown as OutlineNodeLike[] | null;
+    return { numPages: doc.numPages, pageSizes, pageItems, outlineTitles: flattenOutlineTitles(outline) };
+  } finally {
+    await task.destroy();
+  }
+}
+
+function isFooterItem(item: PdfTextItem): boolean {
+  return item.y < 80 && /^\d+\s*\/\s*\d+$/.test(item.str.trim());
+}
+
+const STRESS_ROWS = Array.from({ length: 60 }, (_, i) => {
+  const n = String(i).padStart(3, '0');
+  return `| r${n} | c2v | c3v | c4v | c5v | c6v | c7v | c8v | c9v | K${n} |`;
+}).join('\n');
+
+const LONG_CODE_LINE = `const s = "${'aB3dEf9z'.repeat(36)}LONGCODETAIL";`;
+
+const PAGINATION_STRESS_MD = [
+  '# Pagination Geometry Fixture',
+  '',
+  '## Long Code Block',
+  '',
+  '```js',
+  LONG_CODE_LINE,
+  ...Array.from({ length: 90 }, (_, i) => `console.log(${i}, "row-${i}");`),
+  '// LASTCODEMARK',
+  '```',
+  '',
+  '## Wide and Long Table',
+  '',
+  '| HD1 | HD2 | HD3 | HD4 | HD5 | HD6 | HD7 | HD8 | HD9 | HD10 |',
+  '|---|---|---|---|---|---|---|---|---|---|',
+  STRESS_ROWS,
+  '',
+  '## Links And Tail',
+  '',
+  `[普通链接](https://example.com/${'abc'.repeat(80)})`,
+  '',
+  ...Array.from({ length: 15 }, (_, i) => `Paragraph ${i + 1}: ordinary body text for pagination flow and widow control.`),
+  '',
+  'ENDOFDOCMARK',
+].join('\n');
+
+const TINY_MARGIN_MD = Array.from(
+  { length: 90 },
+  (_, i) => `Line ${i + 1} body text for footer non-overlap verification under tight page margins.`,
+).join('\n\n');
+
 async function main(): Promise<void> {
   await mkdir(OUT_DIR, { recursive: true });
   let ok = true;
@@ -123,6 +226,144 @@ async function main(): Promise<void> {
     ok = await check(st.size > 5_000, `dark PDF non-trivial size (${st.size} bytes)`) && ok;
     const head = (await readFile(darkPdfPath)).subarray(0, 5).toString('latin1');
     ok = await check(head === '%PDF-', `dark PDF magic bytes (${head})`) && ok;
+  }
+
+  // ---- 1c. PDF geometry, bookmarks, pagination & footer non-overlap -------
+  if (!result.error) {
+    const baseInfo = await inspectPdf(pdfPath);
+    const s0 = baseInfo.pageSizes[0];
+    ok = await check(
+      baseInfo.numPages >= 1 && Math.abs(s0.w - 595.28) < 3 && Math.abs(s0.h - 841.89) < 3,
+      `A4 portrait MediaBox matches paper size (${s0.w.toFixed(1)} x ${s0.h.toFixed(1)} pt)`,
+    ) && ok;
+    ok = await check(
+      baseInfo.outlineTitles.includes('md2pdf verification') &&
+        baseInfo.outlineTitles.includes('Math (KaTeX)') &&
+        baseInfo.outlineTitles.includes('Code highlighting'),
+      `bookmarks:true produces nested heading outline via tagged PDF (entries=${baseInfo.outlineTitles.length})`,
+    ) && ok;
+    const p1Footer = baseInfo.pageItems[0].filter(isFooterItem);
+    const p1Body = baseInfo.pageItems[0].filter((i) => !isFooterItem(i));
+    const footerOk =
+      p1Footer.length >= 1 &&
+      p1Body.length > 0 &&
+      Math.max(...p1Footer.map((i) => i.y + i.h)) < Math.min(...p1Body.map((i) => i.y));
+    ok = await check(footerOk, `page-number footer renders inside bottom margin without touching body text`) && ok;
+  }
+
+  if (!darkResult.error) {
+    const darkInfo = await inspectPdf(darkPdfPath);
+    const darkFooter = darkInfo.pageItems[0].filter(isFooterItem);
+    ok = await check(
+      darkFooter.length >= 1 && darkInfo.pageItems[0].some((i) => i.str.includes('md2pdf verification')),
+      `dark theme @page margin-box page number renders (${darkFooter.map((i) => i.str.trim()).join(',')})`,
+    ) && ok;
+  }
+
+  const landscapePdfPath = path.join(OUT_DIR, 'verify-letter-landscape.pdf');
+  const landscapeRes = await exportToPdf(
+    {
+      markdown: SAMPLE,
+      options: { ...PDF_OPTS, pageSize: 'Letter', orientation: 'landscape', bookmarks: false },
+      suggestedName: landscapePdfPath,
+    },
+    null,
+  );
+  ok = await check(!landscapeRes.error, `Letter landscape export completes (${landscapeRes.error ?? 'ok'})`) && ok;
+  if (!landscapeRes.error) {
+    const lInfo = await inspectPdf(landscapePdfPath);
+    const ls = lInfo.pageSizes[0];
+    ok = await check(
+      Math.abs(ls.w - 792) < 3 && Math.abs(ls.h - 612) < 3,
+      `Letter landscape MediaBox is 792 x 612 pt despite injected @page (${ls.w.toFixed(1)} x ${ls.h.toFixed(1)} pt)`,
+    ) && ok;
+    ok = await check(
+      lInfo.outlineTitles.length === 0,
+      `bookmarks:false produces no PDF outline (entries=${lInfo.outlineTitles.length})`,
+    ) && ok;
+  }
+
+  const stressPdfPath = path.join(OUT_DIR, 'verify-pagination-stress.pdf');
+  const stressRes = await exportToPdf(
+    { markdown: PAGINATION_STRESS_MD, options: PDF_OPTS, suggestedName: stressPdfPath },
+    null,
+  );
+  ok = await check(!stressRes.error, `pagination stress export completes (${stressRes.error ?? 'ok'})`) && ok;
+  if (!stressRes.error) {
+    const st = await inspectPdf(stressPdfPath);
+    const pageStrings = st.pageItems.map((items) => items.map((i) => i.str).join(''));
+    const compactAll = pageStrings.join('').replace(/\s+/g, '');
+    const missingRowTokens: string[] = [];
+    for (let i = 0; i < 60; i++) {
+      const tok = `K${String(i).padStart(3, '0')}`;
+      if (!compactAll.includes(tok)) missingRowTokens.push(tok);
+    }
+    ok = await check(
+      st.numPages >= 3 && missingRowTokens.length === 0,
+      `all 60 rows and last table column survive to PDF across pages (pages=${st.numPages}, missing=${missingRowTokens.join(',') || 'none'})`,
+    ) && ok;
+    ok = await check(
+      compactAll.includes('LONGCODETAIL') && compactAll.includes('LASTCODEMARK') && compactAll.includes('ENDOFDOCMARK'),
+      `long code line tail and end-of-document sentinels are present (no silent right/bottom clipping)`,
+    ) && ok;
+    const headerPages = pageStrings.filter((s) => s.includes('HD10')).length;
+    ok = await check(
+      headerPages >= 2,
+      `long table repeats its thead header on subsequent pages (${headerPages} pages contain HD10)`,
+    ) && ok;
+    ok = await check(
+      !compactAll.includes('abcabcabcabc'),
+      `print does not append long raw URL strings after links`,
+    ) && ok;
+    ok = await check(
+      st.outlineTitles.includes('Pagination Geometry Fixture') && st.outlineTitles.includes('Wide and Long Table'),
+      `stress PDF outline includes H1 and H2 headings (${st.outlineTitles.slice(0, 4).join(' | ')})`,
+    ) && ok;
+  }
+
+  const tinyMarginPdfPath = path.join(OUT_DIR, 'verify-tiny-margin.pdf');
+  const tinyMarginRes = await exportToPdf(
+    {
+      markdown: TINY_MARGIN_MD,
+      options: { ...PDF_OPTS, marginMm: 0, pageNumbers: true },
+      suggestedName: tinyMarginPdfPath,
+    },
+    null,
+  );
+  ok = await check(!tinyMarginRes.error, `tiny-margin export completes (${tinyMarginRes.error ?? 'ok'})`) && ok;
+  if (!tinyMarginRes.error) {
+    const tm = await inspectPdf(tinyMarginPdfPath);
+    const f = tm.pageItems[0].filter(isFooterItem);
+    const b = tm.pageItems[0].filter((i) => !isFooterItem(i));
+    const minClearancePt = MIN_PAGE_MARGIN_WITH_NUMBERS_MM / 25.4 * 72;
+    const separated =
+      f.length >= 1 &&
+      b.length > 0 &&
+      Math.max(...f.map((i) => i.y + i.h)) < Math.min(...b.map((i) => i.y)) &&
+      Math.min(...b.map((i) => i.y)) >= minClearancePt - 2;
+    ok = await check(
+      separated,
+      `marginMm=0 with pageNumbers clamps bottom margin to ${MIN_PAGE_MARGIN_WITH_NUMBERS_MM}mm; footer and full-page body stay disjoint`,
+    ) && ok;
+  }
+
+  const noNumsPdfPath = path.join(OUT_DIR, 'verify-margin0-no-pagenums.pdf');
+  const noNumsRes = await exportToPdf(
+    {
+      markdown: TINY_MARGIN_MD,
+      options: { ...PDF_OPTS, marginMm: 0, pageNumbers: false },
+      suggestedName: noNumsPdfPath,
+    },
+    null,
+  );
+  if (!noNumsRes.error) {
+    const nn = await inspectPdf(noNumsPdfPath);
+    ok = await check(
+      nn.pageItems[0].filter(isFooterItem).length === 0,
+      `marginMm=0 with pageNumbers:false keeps 0mm margin and emits no page-number footer`,
+    ) && ok;
+  } else {
+    ok = await check(false, `margin0 no-page-numbers export failed (${noNumsRes.error})`) && ok;
   }
 
   // ---- 2. GUI smoke test (real main window + screenshot) -----------------
@@ -209,6 +450,80 @@ async function main(): Promise<void> {
     `KaTeX superscript sits above baseline (delta=${typeof sup.delta === 'number' ? sup.delta.toFixed(1) : 'n/a'}px)`,
   ) && ok;
 
+  // ---- 3b. DOM layout under print media: no horizontal overflow ----------
+  const prevEditorValue = await win.webContents.executeJavaScript(`document.getElementById('editor').value`);
+  await win.webContents.executeJavaScript(`
+    (() => {
+      const ed = document.getElementById('editor');
+      ed.value = ${JSON.stringify(PAGINATION_STRESS_MD)};
+      ed.dispatchEvent(new Event('input'));
+      return true;
+    })()`);
+  const stressRendered = await (async () => {
+    const deadline = Date.now() + 10_000;
+    while (Date.now() < deadline) {
+      const rows = await win.webContents.executeJavaScript(
+        `document.querySelectorAll('#preview table tbody tr').length`,
+      );
+      if (rows >= 60) return true;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    return false;
+  })();
+  ok = await check(stressRendered, `stress table rendered into preview DOM`) && ok;
+
+  const printableWidthPx = Math.round(((210 - 40) / 25.4) * 96);
+  let overflowInfo: { count: number; offenders: string[]; fontSize: string } = {
+    count: -1,
+    offenders: ['measurement did not run'],
+    fontSize: '',
+  };
+  try {
+    if (!win.webContents.debugger.isAttached()) win.webContents.debugger.attach('1.3');
+    await win.webContents.debugger.sendCommand('Emulation.setDeviceMetricsOverride', {
+      width: printableWidthPx,
+      height: 900,
+      deviceScaleFactor: 1,
+      mobile: false,
+    });
+    await win.webContents.debugger.sendCommand('Emulation.setEmulatedMedia', { media: 'print' });
+    await new Promise((r) => setTimeout(r, 200));
+    overflowInfo = await win.webContents.executeJavaScript(`(() => {
+      const art = document.getElementById('preview');
+      const cs = getComputedStyle(art);
+      const contentWidth = art.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+      const left = art.getBoundingClientRect().left + parseFloat(cs.paddingLeft);
+      const offenders = [];
+      for (const el of art.querySelectorAll('pre, table')) {
+        const r = el.getBoundingClientRect();
+        if (el.scrollWidth > el.clientWidth + 2 || r.right > left + contentWidth + 2 || r.left < left - 2) {
+          offenders.push(el.tagName + '(scroll=' + el.scrollWidth + '/' + el.clientWidth + ',right=' + Math.round(r.right - left) + '/' + Math.round(contentWidth) + ')');
+        }
+      }
+      return { count: offenders.length, offenders: offenders.slice(0, 5), fontSize: cs.fontSize };
+    })()`);
+  } finally {
+    try {
+      await win.webContents.debugger.sendCommand('Emulation.clearDeviceMetricsOverride');
+      await win.webContents.debugger.sendCommand('Emulation.setEmulatedMedia', { media: 'screen' });
+      if (win.webContents.debugger.isAttached()) win.webContents.debugger.detach();
+    } catch {
+      /* window teardown must still proceed */
+    }
+    await win.webContents.executeJavaScript(`
+      (() => {
+        const ed = document.getElementById('editor');
+        ed.value = ${JSON.stringify(prevEditorValue)};
+        ed.dispatchEvent(new Event('input'));
+        return true;
+      })()`).catch(() => {});
+    await new Promise((r) => setTimeout(r, 350));
+  }
+  ok = await check(
+    stressRendered && overflowInfo.count === 0 && overflowInfo.fontSize === '15px',
+    `print-media DOM has zero horizontal overflow on pre/table and matches screen font size (offenders=${overflowInfo.offenders.join(', ') || 'none'}, fontSize=${overflowInfo.fontSize})`,
+  ) && ok;
+
   // ---- 4. Security guards (untrusted markdown must not reach remote) ----
   const nav = await win.webContents.executeJavaScript(`
     window.location.assign('https://example.com/');
@@ -229,7 +544,7 @@ async function main(): Promise<void> {
   const png = path.join(OUT_DIR, 'verify-window.png');
   await import('node:fs/promises').then((fs) => fs.writeFile(png, img.toPNG()));
   const pngSize = (await stat(png)).size;
-  ok = await check(pngSize > 10_000, `window screenshot captured (${pngSize} bytes)`);
+  ok = await check(pngSize > 10_000, `window screenshot captured (${pngSize} bytes)`) && ok;
 
   win.destroy();
 

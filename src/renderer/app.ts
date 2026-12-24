@@ -14,6 +14,7 @@ import {
   sampleCandidate,
   type DocumentCandidate,
 } from '../shared/document-session';
+import { MIN_PAGE_MARGIN_WITH_NUMBERS_MM, normalizePageMarginMm } from '../shared/pdf-print';
 import type { PdfOptions } from '../shared/types';
 
 const $ = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
@@ -305,12 +306,20 @@ async function saveFile(forceDialog = false): Promise<boolean> {
   return cleanNow;
 }
 
+function syncMarginConstraint(): void {
+  const pageNumbers = $<HTMLInputElement>('opt-pagenums').checked;
+  const marginInput = $<HTMLInputElement>('opt-margin');
+  marginInput.min = String(pageNumbers ? MIN_PAGE_MARGIN_WITH_NUMBERS_MM : 0);
+  marginInput.value = String(normalizePageMarginMm(marginInput.value, pageNumbers));
+}
+
 function readPdfOptions(): PdfOptions {
+  const pageNumbers = $<HTMLInputElement>('opt-pagenums').checked;
   return {
     pageSize: $<HTMLSelectElement>('opt-pagesize').value as PdfOptions['pageSize'],
     orientation: $<HTMLSelectElement>('opt-orientation').value as PdfOptions['orientation'],
-    marginMm: Math.max(0, Math.min(50, Number($<HTMLInputElement>('opt-margin').value) || 0)),
-    pageNumbers: $<HTMLInputElement>('opt-pagenums').checked,
+    marginMm: normalizePageMarginMm($<HTMLInputElement>('opt-margin').value, pageNumbers),
+    pageNumbers,
     bookmarks: $<HTMLInputElement>('opt-bookmarks').checked,
     theme: currentTheme,
   };
@@ -379,8 +388,14 @@ $<HTMLButtonElement>('btn-save').addEventListener('click', () => void saveFile(f
 $<HTMLButtonElement>('btn-export').addEventListener('click', () => void exportPdf());
 
 // Export settings survive restarts.
-for (const id of ['opt-pagesize', 'opt-orientation', 'opt-margin', 'opt-pagenums', 'opt-bookmarks']) {
+for (const id of ['opt-pagesize', 'opt-orientation', 'opt-bookmarks']) {
   $(id).addEventListener('change', persistSettings);
+}
+for (const id of ['opt-margin', 'opt-pagenums']) {
+  $(id).addEventListener('change', () => {
+    syncMarginConstraint();
+    persistSettings();
+  });
 }
 
 // Theme options come from the shared registry (single source of truth, keeps
@@ -510,6 +525,7 @@ restoreSettings();
 // Apply the selected theme (select defaults to DEFAULT_THEME when nothing
 // was stored) before the first render.
 applyTheme(themeSelect.value);
+syncMarginConstraint();
 updateStats();
 refreshHighlight(); // paint tokens before the first preview render
 syncDirty();

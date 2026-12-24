@@ -10,27 +10,14 @@
 import { BrowserWindow, dialog, ipcMain } from 'electron';
 import { writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { themeById } from '../shared/themes';
+import { buildPrintPageCss } from '../shared/pdf-print';
 import type { ExportRequest, ExportResult } from '../shared/types';
-
-const MM_TO_INCH = 1 / 25.4;
-// NOTE: printToPDF `margins` numbers are INCHES. Electron 45's PrintToPDFMargins
-// takes only top/bottom/left/right numbers (no marginType). Verified empirically
-// on Electron 45.8.2: 0.5in puts the text edge at 36.0pt on A4.
 
 const PAGE_SIZES = {
   A4: { width: 794, height: 1123 },
   Letter: { width: 816, height: 1056 },
   Legal: { width: 816, height: 1344 },
 } as const;
-
-const EMPTY_HEADER = '<span></span>';
-// The footer template is rendered in its own HTML context: it cannot inherit
-// the page's CSS variables, so the color must be baked in per theme.
-const pageNumberFooter = (themeId: string): string =>
-  '<div style="font-size:8px;width:100%;text-align:center;color:' +
-  themeById(themeId).footerColor +
-  '"><span class="pageNumber"></span> / <span class="totalPages"></span></div>';
 
 export async function exportToPdf(
   req: ExportRequest,
@@ -61,6 +48,7 @@ export async function exportToPdf(
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
+      backgroundThrottling: false,
     },
   });
 
@@ -101,6 +89,11 @@ export async function exportToPdf(
     load.catch(() => {});
 
     await readyPromise;
+    // Injected @page owns mm margins and page-number margin boxes; printToPDF
+    // margins below stay 0 so the two never stack. Paper dimensions belong to
+    // printToPDF pageSize (preferCSSPageSize:false); @page sets only the size
+    // orientation keyword (a named portrait size would override landscape).
+    await win.webContents.insertCSS(buildPrintPageCss(req.options));
     win.webContents.send('export-payload', {
       markdown: req.markdown,
       title: req.suggestedName.replace(/\.pdf$/i, ''),
@@ -111,22 +104,17 @@ export async function exportToPdf(
     await load;
 
     // 3. Print to PDF.
-    const marginIn = req.options.marginMm * MM_TO_INCH;
     const pdf = await win.webContents.printToPDF({
       printBackground: true,
       pageSize: req.options.pageSize,
       landscape,
-      margins: {
-        top: marginIn,
-        bottom: marginIn,
-        left: marginIn,
-        right: marginIn,
-      },
-      displayHeaderFooter: req.options.pageNumbers,
-      ...(req.options.pageNumbers
-        ? { headerTemplate: EMPTY_HEADER, footerTemplate: pageNumberFooter(req.options.theme) }
-        : {}),
+      preferCSSPageSize: false,
+      margins: { top: 0, bottom: 0, left: 0, right: 0 },
+      displayHeaderFooter: false,
+      // Chromium 156 builds the PDF outline from the tagged structure tree:
+      // generateDocumentOutline alone produces NO /Outlines (verified with pdfjs).
       generateDocumentOutline: req.options.bookmarks,
+      generateTaggedPDF: req.options.bookmarks,
     });
 
     // 4. Write the file.

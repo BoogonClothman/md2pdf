@@ -1,7 +1,7 @@
 /* Document content styles: used by BOTH the preview pane and the PDF export
    page (which also applies @media print rules).
 
-   Theme token layering (see .agents/notes/proposed/feature/2026-10-06-
+   Theme token layering (see .agents/notes/implemented/feature/2026-10-06-
    document-render-themes.md):
      :root                          - light tokens (also colors the EDITOR
                                       overlay, which lives outside .doc and
@@ -239,9 +239,8 @@ html[data-theme='vscode-dark'] .doc {
 .hljs-link { color: var(--doc-accent); }
 
 /* ---- Print / PDF output ---- */
-@page {
-  size: A4;
-}
+/* No static @page block here: main injects @page size (orientation keyword) +
+   margin per export options. Named static @page sizes override landscape. */
 
 @media print {
   html, body {
@@ -250,22 +249,76 @@ html[data-theme='vscode-dark'] .doc {
     padding: 0;
   }
   .doc {
-    font-size: 11.5pt;
+    /* Match screen .doc font-size so glyph metrics match preview. */
+    font-size: 15px;
   }
-  /* Avoid page breaks in awkward places. */
-  h1, h2, h3, h4, h5, h6 {
+  .doc h1,
+  .doc h2,
+  .doc h3,
+  .doc h4,
+  .doc h5,
+  .doc h6 {
     break-after: avoid-page;
     page-break-after: avoid;
-  }
-  pre, blockquote, table, figure, .mermaid-block {
     break-inside: avoid;
     page-break-inside: avoid;
   }
-  a { color: var(--doc-text); }
-  a[href^='http']::after {
-    content: ' (' attr(href) ')';
-    font-size: 0.8em;
-    color: var(--doc-muted);
-    word-break: break-all;
+  /* Keep-together only for units that normally fit on one page. Long pre,
+     tables and blockquotes must be allowed to fragment instead of pushing
+     the whole block to a new page and leaving large blank areas. */
+  .doc figure,
+  .doc img,
+  .mermaid-block {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+  .doc pre {
+    overflow: visible;
+    white-space: pre-wrap;
+    break-inside: auto;
+    page-break-inside: auto;
+  }
+  .doc pre code {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+  }
+  .doc table {
+    display: table;
+    width: 100%;
+    table-layout: auto;
+    overflow: visible;
+    font-size: 10pt;
+    break-inside: auto;
+    page-break-inside: auto;
+  }
+  .doc thead {
+    display: table-header-group;
+  }
+  .doc tfoot {
+    display: table-footer-group;
+  }
+  .doc tr {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+  .doc th,
+  .doc td {
+    overflow-wrap: anywhere;
+    word-break: break-word;
+    padding: 4px 5px;
+  }
+  .doc .katex-display {
+    overflow: visible;
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+  .doc p,
+  .doc li {
+    orphans: 3;
+    widows: 3;
+  }
+  .doc a {
+    color: var(--doc-accent);
   }
 }
