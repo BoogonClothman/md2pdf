@@ -20,20 +20,19 @@
   },
   "devDependencies": {
     "@types/markdown-it": "^14.1.2",
-    "@types/node": "^22.14.0",
+    "@types/node": "^24.19.5",
     "@vscode/markdown-it-katex": "^1.1.2",
-    "dompurify": "^3.2.4",
-    "electron": "^37.0.0",
+    "dompurify": "^3.5.2",
+    "electron": "^45.8.2",
     "electron-builder": "^26.15.3",
     "esbuild": "^0.25.0",
     "highlight.js": "^11.11.1",
     "katex": "^0.16.22",
-    "markdown-it": "^14.1.0",
+    "markdown-it": "^14.4.0",
     "mermaid": "^11.6.0",
     "typescript": "^5.8.0"
   },
   "allowScripts": {
-    "electron@37.10.3": true,
     "esbuild@0.25.12": true
   },
   "build": {

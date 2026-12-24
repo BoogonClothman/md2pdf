@@ -11,6 +11,9 @@ Electron 桌面 GUI：分栏编辑器 + 实时预览，PDF 导出走 Chromium
 重启会恢复未保存草稿并标记为未保存（首次启动显示内置示例，可在 Help → Load Sample
 Document 重新加载，示例作为未命名新文档、不会覆盖当前文件）。
 
+运行系统基线（随 Electron 45）：Windows 10 及以上（x64）、macOS **13 Ventura 及以上**
+（Electron 44 起不再支持 macOS 11 / 12）、Linux x86_64（满足 Electron 45 的系统库要求）。
+
 ![screenshot](docs/screenshot.png)
 
 ## 开发
@@ -24,6 +27,11 @@ npm run verify:notes  # Agent Notes 机制门禁（结构/格式/链接）
 npm run verify     # 运行时验证（PDF/截图/几何断言/退出路径/会话与替换守卫/安全守卫）
 npm run note -- <class> <slug>  # 新建符合门禁骨架的 Agent Note
 ```
+
+自 Electron 42 起官方包移除了 `postinstall` 自动下载，`npm ci` 只装 npm 包；首次执行
+`npm run dev` / `npm run verify` 时 `electron` 入口会按需下载二进制，也可提前运行
+`npx --no-install install-electron` 显式预下载（CI 在 `npm ci` 后显式预下载，再设置
+Linux `chrome-sandbox` 权限）。
 
 开发约定与 [Agent Notes](.agents/notes/README.md)（决策留痕机制）见
 [AGENTS.md](AGENTS.md)。
@@ -117,5 +125,6 @@ src/
 - `markdown-it-katex`（waylonflinn，2016 年后停更，硬依赖 katex@0.6）
   导致 HTML/CSS 版本错配 → 上标错位；已换用微软维护的
   `@vscode/markdown-it-katex`。自研渲染器保留在 commit `2f6081b`。
-- Electron `printToPDF` 的 `margins` 文档写 pixels，实际是 **inches**
-  （实测确认，见 `src/main/export.ts` 注释）。
+- Electron `printToPDF` 的 `margins` 单位是 **inches**（早期版本文档曾误写 pixels；
+  Electron 45 类型已明确为英寸，且 `PrintToPDFMargins` 只收四个数值字段、不再带
+  `marginType`，见 `src/main/export.ts`）。
