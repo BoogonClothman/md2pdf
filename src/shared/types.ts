@@ -48,12 +48,15 @@ export interface SaveResult {
   error?: string;
 }
 
+export type UnsavedChoice = 'save' | 'discard' | 'cancel';
+
 /** API exposed on `window.api` by the preload script. */
 export interface Md2PdfApi {
   platform: string;
   fileOpen(): Promise<OpenFileResult | null>;
   fileOpenPath(p: string): Promise<OpenFileResult>;
   fileSave(path: string | null, content: string, suggestedName?: string): Promise<SaveResult>;
+  confirmUnsaved(targetDescription?: string): Promise<UnsavedChoice>;
   pdfExport(req: ExportRequest): Promise<ExportResult>;
   setDirty(dirty: boolean, fileName?: string): void;
   forceClose(): void;

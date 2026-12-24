@@ -1,14 +1,15 @@
 // Automated verification (run via `npm run verify`):
-//   1. Exports a feature-complete sample markdown to PDF (no dialogs).
-//   2. Boots the real main window under WSLg and captures a screenshot.
-//   3. Asserts KaTeX superscript geometry (PDF/HTML class mismatch regression).
-//   4. Spawns the REAL app (strict mode) and asserts it exits on clean and
-//      dirty-discard close (guards against the beforeunload hang regression).
+//   1. Exports light and dark sample PDFs (size/magic checks).
+//   2. Boots the main window UI, checks themes, KaTeX geometry and security guards.
+//   3. Spawns the REAL app with isolated temporary userData directories to verify
+//      clean/discard close, session memory, abnormal-exit draft recovery, and real
+//      close Save / Discard / Cancel plus replacement guard semantics.
 // Exits 0 on success, 1 on any failure.
 
 import { app, BrowserWindow } from 'electron';
 import { spawn } from 'node:child_process';
-import { readFile, stat, mkdir } from 'node:fs/promises';
+import { readFile, stat, mkdir, mkdtemp, writeFile, rm } from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { exportToPdf } from './export';
 import { applyPlatformSwitches } from './switches';
@@ -232,47 +233,192 @@ async function main(): Promise<void> {
 
   win.destroy();
 
-  // ---- 4. App exit paths: spawn the REAL app under strict mode -----------
+  // ---- 5. App exit + session lifecycle: spawn the REAL app (isolated userData)
+  const appRoot = path.resolve(__dirname, '../..');
   const tail = (s: string): string => JSON.stringify(s.slice(-300));
-  const testAppExit = (mode: 'clean' | 'dirty'): Promise<{ ok: boolean; detail: string }> =>
+  const runRealApp = (
+    userDataDir: string,
+    extraEnv: Record<string, string | undefined>,
+    timeoutMs = 25_000,
+  ): Promise<{ code: number | null; signal: string | null; timedOut: boolean; out: string }> =>
     new Promise((resolve) => {
-      const appRoot = path.resolve(__dirname, '../..'); // md2pdf/ (package.json main)
-      const child = spawn(process.execPath, [appRoot], {
-        env: {
-          ...process.env,
-          MD2PDF_AUTOTEST_EXIT: mode,
-          NODE_OPTIONS: '--unhandled-rejections=strict',
-        },
+      const env: NodeJS.ProcessEnv = {
+        ...process.env,
+        NODE_OPTIONS: '--unhandled-rejections=strict',
+      };
+      for (const key of [
+        'MD2PDF_AUTOTEST_EXIT',
+        'MD2PDF_AUTOTEST_MEMORY',
+        'MD2PDF_AUTOTEST_FILE',
+        'MD2PDF_AUTOTEST_FILE_2',
+      ]) {
+        delete env[key];
+      }
+      for (const [k, v] of Object.entries(extraEnv)) {
+        if (v === undefined) delete env[k];
+        else env[k] = v;
+      }
+
+      const child = spawn(process.execPath, [appRoot, `--user-data-dir=${userDataDir}`], {
+        env,
         stdio: ['ignore', 'pipe', 'pipe'],
       });
       let out = '';
+      let settled = false;
       child.stdout.on('data', (d: Buffer) => (out += d));
       child.stderr.on('data', (d: Buffer) => (out += d));
+      const finish = (r: { code: number | null; signal: string | null; timedOut: boolean }): void => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve({ ...r, out });
+      };
       const timer = setTimeout(() => {
         child.kill('SIGKILL');
-        resolve({ ok: false, detail: `${mode}: HUNG - no exit within 15s ${tail(out)}` });
-      }, 15_000);
+        finish({ code: null, signal: null, timedOut: true });
+      }, timeoutMs);
       child.on('error', (e) => {
-        clearTimeout(timer);
-        resolve({ ok: false, detail: `${mode}: spawn error: ${e.message}` });
+        out += `\nspawn error: ${e.message}`;
+        finish({ code: null, signal: null, timedOut: false });
       });
-      child.on('exit', (code, signal) => {
-        clearTimeout(timer);
-        const ok = code === 0 && out.includes('AUTOTEST');
-        resolve({
-          ok,
-          detail: `${mode}: exit=${code}${signal ? ` signal=${signal}` : ''}${ok ? '' : ` ${tail(out)}`}`,
-        });
-      });
+      child.on('exit', (code, signal) => finish({ code, signal, timedOut: false }));
     });
 
-  const exitClean = await testAppExit('clean');
-  ok = await check(exitClean.ok, `app exits after clean close - ${exitClean.detail}`) && ok;
-  const exitDirty = await testAppExit('dirty');
-  ok = await check(
-    exitDirty.ok,
-    `app exits after dirty discard close (beforeunload-hang regression) - ${exitDirty.detail}`,
-  ) && ok;
+  const testAppExit = async (mode: 'clean' | 'dirty'): Promise<{ ok: boolean; detail: string }> => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'md2pdf-exit-test-'));
+    try {
+      const r = await runRealApp(dir, { MD2PDF_AUTOTEST_EXIT: mode }, 15_000);
+      const pass = r.code === 0 && !r.timedOut && r.out.includes('AUTOTEST');
+      return {
+        ok: pass,
+        detail: `${mode}: exit=${r.code}${r.signal ? ` signal=${r.signal}` : ''}${r.timedOut ? ' HUNG' : ''}${pass ? '' : ` ${tail(r.out)}`}`,
+      };
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  };
+
+  const runSessionPhase = async (
+    phase: string,
+    userDataDir: string,
+    probeFile?: string,
+    probeFile2?: string,
+  ): Promise<{ ok: boolean; detail: string }> => {
+    const r = await runRealApp(userDataDir, {
+      MD2PDF_AUTOTEST_MEMORY: phase,
+      MD2PDF_AUTOTEST_FILE: probeFile,
+      MD2PDF_AUTOTEST_FILE_2: probeFile2,
+    });
+    const pass = r.code === 0 && !r.timedOut;
+    return {
+      ok: pass,
+      detail: `${phase}: exit=${r.code}${r.timedOut ? ' HUNG' : ''}${pass ? '' : ` ${tail(r.out)}`}`,
+    };
+  };
+
+  const sessionTmp = await mkdtemp(path.join(os.tmpdir(), 'md2pdf-session-test-'));
+  try {
+    const exitClean = await testAppExit('clean');
+    ok = await check(exitClean.ok, `app exits after clean close - ${exitClean.detail}`) && ok;
+    const exitDirty = await testAppExit('dirty');
+    ok = await check(
+      exitDirty.ok,
+      `app exits via discard-and-close after dirty edit (session purge + close handshake) - ${exitDirty.detail}`,
+    ) && ok;
+
+    const memDir = path.join(sessionTmp, 'memory');
+    const memWrite = await runSessionPhase('write', memDir);
+    const memRead = await runSessionPhase('read', memDir);
+    ok = await check(
+      memWrite.ok && memRead.ok,
+      `session memory restores marker draft and settings across launches - write(${memWrite.detail}) read(${memRead.detail})`,
+    ) && ok;
+
+    const abruptDir = path.join(sessionTmp, 'abrupt');
+    const abruptWrite = await runSessionPhase('abrupt-draft', abruptDir);
+    const abruptRead = await runSessionPhase('check-abrupt-draft', abruptDir);
+    ok = await check(
+      abruptWrite.ok,
+      `abrupt termination persists dirty draft before process exit - ${abruptWrite.detail}`,
+    ) && ok;
+    ok = await check(
+      abruptRead.ok,
+      `abnormal exit restores dirty draft with ● title and recovery notice on next launch - ${abruptRead.detail}`,
+    ) && ok;
+
+    const saveProbe = path.join(sessionTmp, 'save-probe.md');
+    const saveOriginal = '第一行\r\n第二行\r\n';
+    await writeFile(saveProbe, saveOriginal, 'utf8');
+    const saveClose = await runSessionPhase('save-close', path.join(sessionTmp, 'save-ud'), saveProbe);
+    const savedBytes = await readFile(saveProbe, 'utf8');
+    const noBareLf = !savedBytes.replace(/\r\n/g, '').includes('\n');
+    ok = await check(
+      saveClose.ok && savedBytes.includes('SAVED-CLOSE-MARKER') && savedBytes.includes('第一行\r\n') && noBareLf,
+      `dirty close -> Save writes editor snapshot to original file and preserves CRLF - ${saveClose.detail}`,
+    ) && ok;
+
+    const cancelProbe = path.join(sessionTmp, 'cancel-probe.md');
+    const cancelOriginal = 'keep\r\nme\r\n';
+    await writeFile(cancelProbe, cancelOriginal, 'utf8');
+    const cancelClose = await runSessionPhase('cancel-close', path.join(sessionTmp, 'cancel-ud'), cancelProbe);
+    ok = await check(
+      cancelClose.ok && (await readFile(cancelProbe, 'utf8')) === cancelOriginal,
+      `dirty close -> Cancel keeps window open, dirty state and disk file unchanged - ${cancelClose.detail}`,
+    ) && ok;
+
+    const discardProbe = path.join(sessionTmp, 'discard-probe.md');
+    const discardOriginal = 'ORIGINAL-DISK\r\nSECOND\r\n';
+    await writeFile(discardProbe, discardOriginal, 'utf8');
+    const discardDir = path.join(sessionTmp, 'discard-ud');
+    const discardClose = await runSessionPhase('discard-close', discardDir, discardProbe);
+    ok = await check(
+      discardClose.ok && (await readFile(discardProbe, 'utf8')) === discardOriginal,
+      `dirty close -> Discard closes cleanly without writing unsaved edits to disk - ${discardClose.detail}`,
+    ) && ok;
+    const afterDiscard = await runSessionPhase('check-discard-clean', discardDir, discardProbe);
+    ok = await check(
+      afterDiscard.ok,
+      `Discard close does not resurrect abandoned draft on next launch (restores clean baseline, no ●) - ${afterDiscard.detail}`,
+    ) && ok;
+
+    const replaceA = path.join(sessionTmp, 'replace-a.md');
+    const replaceB = path.join(sessionTmp, 'replace-b.md');
+    await writeFile(replaceA, 'CONTENT-A\n', 'utf8');
+    await writeFile(replaceB, 'CONTENT-B\r\n', 'utf8');
+    const replaceGuard = await runSessionPhase(
+      'content-replace-guard',
+      path.join(sessionTmp, 'replace-guard-ud'),
+      replaceA,
+      replaceB,
+    );
+    ok = await check(
+      replaceGuard.ok,
+      `real open:/Load Sample replacement guard honors Cancel and Discard (Cancel keeps old draft; Discard commits candidate and sample clears path) - ${replaceGuard.detail}`,
+    ) && ok;
+
+    const sampleSaveProbe = path.join(sessionTmp, 'sample-save-probe.md');
+    const sampleSaveOriginal = 'MUST-NOT-OVERWRITE-ME\r\n';
+    await writeFile(sampleSaveProbe, sampleSaveOriginal, 'utf8');
+    const sampleSaveAs = await runSessionPhase(
+      'sample-save-as',
+      path.join(sessionTmp, 'sample-save-ud'),
+      sampleSaveProbe,
+    );
+    ok = await check(
+      sampleSaveAs.ok && (await readFile(sampleSaveProbe, 'utf8')) === sampleSaveOriginal,
+      `Load Sample clears currentPath so Ctrl+S opens Save As (untitled.md) and never writes original file - ${sampleSaveAs.detail}`,
+    ) && ok;
+
+    const quotaDir = path.join(sessionTmp, 'quota-ud');
+    const quotaDiscard = await runSessionPhase('discard-purge-quota', quotaDir);
+    const quotaCheck = await runSessionPhase('check-no-stale-session', quotaDir);
+    ok = await check(
+      quotaDiscard.ok && quotaCheck.ok,
+      `Discard removes stale dirty session key first even when setItem throws QuotaExceededError - ${quotaDiscard.detail} / ${quotaCheck.detail}`,
+    ) && ok;
+  } finally {
+    await rm(sessionTmp, { recursive: true, force: true });
+  }
 
   console.log(ok ? '\nALL CHECKS PASSED' : '\nSOME CHECKS FAILED');
   console.log(`outputs in ${OUT_DIR}`);
